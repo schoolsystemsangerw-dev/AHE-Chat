@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>PulseChat — 1-to-1 Private Messenger</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body class="bg-slate-900 text-slate-100 h-screen flex flex-col">
+
+  <!-- AUTH SCREEN -->
+  <div id="auth-screen" class="flex-1 flex items-center justify-center p-4">
+    <div class="w-full max-w-sm bg-slate-800 rounded-2xl p-6 shadow-xl border border-slate-700">
+      <h1 class="text-xl font-bold text-center mb-1">PulseChat</h1>
+      <p class="text-xs text-slate-400 text-center mb-6">Private 1-to-1 Real-Time Messaging</p>
+
+      <input id="auth-name" type="text" placeholder="Display Name (for Sign Up)"
+             class="w-full mb-3 px-4 py-2.5 rounded-lg bg-slate-900 border border-slate-700 text-sm focus:outline-none focus:border-emerald-500" />
+      <input id="auth-email" type="email" placeholder="Email Address"
+             class="w-full mb-3 px-4 py-2.5 rounded-lg bg-slate-900 border border-slate-700 text-sm focus:outline-none focus:border-emerald-500" />
+      <input id="auth-password" type="password" placeholder="Password (min 6 chars)"
+             class="w-full mb-4 px-4 py-2.5 rounded-lg bg-slate-900 border border-slate-700 text-sm focus:outline-none focus:border-emerald-500" />
+
+      <div class="flex gap-2">
+        <button onclick="signIn()" class="flex-1 bg-emerald-600 hover:bg-emerald-500 py-2.5 rounded-lg text-sm font-semibold">Sign In</button>
+        <button onclick="signUp()" class="flex-1 bg-slate-700 hover:bg-slate-600 py-2.5 rounded-lg text-sm font-semibold">Sign Up</button>
+      </div>
+      <p id="auth-msg" class="text-xs text-amber-400 mt-3 text-center"></p>
+    </div>
+  </div>
+
+  <!-- CHAT SCREEN -->
+  <div id="chat-screen" class="hidden flex-1 flex flex-col h-full max-w-2xl w-full mx-auto bg-slate-950 border-x border-slate-800">
+    <!-- Header -->
+    <header class="p-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2">
+      <div class="flex-1 min-w-0">
+        <div id="active-user-label" class="text-sm font-semibold truncate">Select a contact</div>
+        <div id="active-user-status" class="text-[11px] text-slate-400 truncate"></div>
+        <div id="my-email-label" class="text-[10px] text-slate-500 truncate"></div>
+      </div>
+      <div class="flex items-center gap-2">
+        <input id="peer-email" type="email" placeholder="Contact's email"
+               class="w-36 sm:w-48 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs focus:outline-none focus:border-emerald-500" />
+        <button onclick="openConversation()" class="bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 rounded-lg text-xs font-semibold">Chat</button>
+        <button onclick="signOut()" class="text-xs text-slate-400 hover:text-red-400 px-2">Exit</button>
+      </div>
+    </header>
+
+    <!-- Messages Area -->
+    <main id="messages-list" class="flex-1 overflow-y-auto p-4 space-y-3">
+      <p class="text-center text-xs text-slate-500 mt-10">Enter your contact's email above to start a private 1-to-1 chat.</p>
+    </main>
+
+    <!-- Upload Status Bar -->
+    <div id="upload-status" class="hidden px-4 py-1.5 bg-slate-800 text-xs text-emerald-400"></div>
+
+    <!-- Input Bar -->
+    <footer class="p-3 bg-slate-900 border-t border-slate-800 flex items-center gap-2">
+      <label class="cursor-pointer bg-slate-800 hover:bg-slate-700 p-2.5 rounded-xl text-slate-300" title="Attach Photo, PDF, Audio or Video">
+        <input id="file-input" type="file" class="hidden"
+               accept="image/*,application/pdf,audio/*,video/*" onchange="handleFileSelect(event)" />
+        📎
+      </label>
+      <input id="msg-input" type="text" placeholder="Type a message..."
+             onkeydown="if(event.key==='Enter') sendMessage()"
+             class="flex-1 px-4 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-sm focus:outline-none focus:border-emerald-500" />
+      <button onclick="sendMessage()" class="bg-emerald-600 hover:bg-emerald-500 px-4 py-2.5 rounded-xl text-sm font-semibold">Send</button>
+    </footer>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'https://vbkkayblidradxywuxke.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_QSHChmTjB7ZWQFIUvmE1Bg_ZW3kuMkE';
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    let currentUser = null;
+    let currentPeer = null;
+    let currentConvId = null;
+    let realtimeSub = null;
+    let presenceChannel = null;
+    let onlineUsers = new Set();
+    let statusTimer = null;
+    let lastSeenTimer = null;
+
+    window.addEventListener('DOMContentLoaded', async () => {
+      const { data: { session } } = await sb.auth.getSession();
+      if (session) initApp(session.user);
+    });
+
+    async function signUp() {
+      const name = document.getElementById('auth-name').value.trim();
+      const email = document.getElementById('auth-email').value.trim().toLowerCase();
+      const password = document.getElementById('auth-password').value;
+      const msg = document.getElementById('auth-msg');
+      if (!name || !email || !password) return msg.textContent = 'Fill all fields to sign up.';
+
+      const { data, error } = await sb.auth.signUp({ email, password });
+      if (error) return msg.textContent = error.message;
+
+      if (data.user && data.session) {
+        await sb.from('profiles').upsert({
+          id: data.user.id,
+          email,
+          display_name: name,
+          last_seen: new Date().toISOString()
+        });
+        initApp(data.user);
+      } else {
+        msg.textContent = 'Account created. Confirm email if enabled, then sign in.';
+      }
+    }
+
+    async function signIn() {
+      const email = document.getElementById('auth-email').value.trim().toLowerCase();
+      const password = document.getElementById('auth-password').value;
+      const { data, error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) return document.getElementById('auth-msg').textContent = error.message;
+
+      const fallbackName = email.split('@')[0];
+      await sb.from('profiles').upsert(
+        { id: data.user.id, email, display_name: fallbackName, last_seen: new Date().toISOString() },
+        { onConflict: 'id', ignoreDuplicates: true }
+      );
+      initApp(data.user);
+    }
+
+    async function signOut() {
+      await updateLastSeen();
+      await sb.auth.signOut();
+      location.reload();
+    }
+
+    function initApp(user) {
+      currentUser = user;
+      document.getElementById('auth-screen').classList.add('hidden');
+      document.getElementById('chat-screen').classList.remove('hidden');
+      document.getElementById('my-email-label').textContent = `Signed in as ${user.email}`;
+      startPresence();
+    }
+
+    // --- PRESENCE (ONLINE / LAST SEEN) ---
+    async function updateLastSeen() {
+      if (!currentUser) return;
+      await sb.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', currentUser.id);
+    }
+
+    function startPresence() {
+      updateLastSeen();
+      if (lastSeenTimer) clearInterval(lastSeenTimer);
+      lastSeenTimer = setInterval(updateLastSeen, 60000);
+
+      window.addEventListener('beforeunload', updateLastSeen);
+      document.addEventListener('visibilitychange', () => {
+        updateLastSeen();
+        if (presenceChannel && document.visibilityState === 'visible') {
+          presenceChannel.track({ online_at: new Date().toISOString() });
+        }
+      });
+
+      presenceChannel = sb.channel('online-users', {
+        config: { presence: { key: currentUser.id } }
+      });
+
+      presenceChannel
+        .on('presence', { event: 'sync' }, () => {
+          onlineUsers = new Set(Object.keys(presenceChannel.presenceState()));
+          renderPeerStatus();
+        })
+        .subscribe(async (status) => {
+          if (status === 'SUBSCRIBED') {
+            await presenceChannel.track({ online_at: new Date().toISOString() });
+          }
+        });
+    }
+
+    function formatLastSeen(isoString) {
+      if (!isoString) return 'Offline';
+      const diffSec = Math.max(0, Math.floor((Date.now() - new Date(isoString).getTime()) / 1000));
+      if (diffSec < 60) return 'Last seen just now';
+      const diffMin = Math.floor(diffSec / 60);
+      if (diffMin < 60) return `Last seen ${diffMin} min${diffMin > 1 ? 's' : ''} ago`;
+      const diffHr = Math.floor(diffMin / 60);
+      if (diffHr < 24) return `Last seen ${diffHr} hour${diffHr > 1 ? 's' : ''} ago`;
+      const d = new Date(isoString);
+      return `Last seen ${d.toLocaleDateString()} at ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    }
+
+    async function renderPeerStatus() {
+      if (!currentPeer) return;
+      const el = document.getElementById('active-user-status');
+      if (onlineUsers.has(currentPeer.id)) {
+        el.innerHTML = '<span class="text-emerald-400 font-medium">● Online</span>';
+      } else {
+        const { data } = await sb.from('profiles').select('last_seen').eq('id', currentPeer.id).single();
+        if (data?.last_seen) currentPeer.last_seen = data.last_seen;
+        el.textContent = formatLastSeen(currentPeer.last_seen);
+      }
+    }
+
+    // --- CONVERSATION ---
+    async function openConversation() {
+      const peerEmail = document.getElementById('peer-email').value.trim().toLowerCase();
+      if (!peerEmail || peerEmail === currentUser.email.toLowerCase()) return alert('Enter a valid contact email.');
+
+      const { data: peer, error: peerErr } = await sb
+        .from('profiles')
+        .select('*')
+        .eq('email', peerEmail)
+        .single();
+      if (peerErr || !peer) return alert('Contact not found. Ask them to sign up first.');
+
+      currentPeer = peer;
+      document.getElementById('active-user-label').textContent = peer.display_name;
+      renderPeerStatus();
+      if (statusTimer) clearInterval(statusTimer);
+      statusTimer = setInterval(renderPeerStatus, 30000);
+
+      const [u1, u2] = [currentUser.id, peer.id].sort();
+      let { data: conv } = await sb
+        .from('conversations')
+        .select('*')
+        .eq('user_one', u1)
+        .eq('user_two', u2)
+        .maybeSingle();
+
+      if (!conv) {
+        const { data: newConv, error: convErr } = await sb
+          .from('conversations')
+          .insert({ user_one: u1, user_two: u2 })
+          .select()
+          .single();
+        if (convErr) return alert(convErr.message);
+        conv = newConv;
+      }
+
+      currentConvId = conv.id;
+      await loadMessages();
+      subscribeRealtime();
+    }
+
+    async function loadMessages() {
+      const list = document.getElementById('messages-list');
+      list.innerHTML = '';
+
+      const { data: messages } = await sb
+        .from('messages')
+        .select('*')
+        .eq('conversation_id', currentConvId)
+        .order('created_at', { ascending: true });
+
+      if (!messages || messages.length === 0) {
+        list.innerHTML = '<p class="text-center text-xs text-slate-500 mt-10">No messages yet. Say hello!</p>';
+        return;
+      }
+
+      for (const m of messages) await appendMessage(m);
+      list.scrollTop = list.scrollHeight;
+    }
+
+    function subscribeRealtime() {
+      if (realtimeSub) sb.removeChannel(realtimeSub);
+
+      realtimeSub = sb
+        .channel(`room-${currentConvId}`)
+        .on('postgres_changes', {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'messages',
+          filter: `conversation_id=eq.${currentConvId}`
+        }, async (payload) => {
+          await appendMessage(payload.new);
+          const list = document.getElementById('messages-list');
+          list.scrollTop = list.scrollHeight;
+        })
+        .subscribe();
+    }
+
+    async function appendMessage(m) {
+      const list = document.getElementById('messages-list');
+      const isMe = m.sender_id === currentUser.id;
+      const bubble = document.createElement('div');
+      bubble.className = `max-w-[80%] rounded-2xl px-3.5 py-2.5 text-sm break-words ${
+        isMe ? 'bg-emerald-700 text-white ml-auto rounded-br-sm' : 'bg-slate-800 text-slate-100 mr-auto rounded-bl-sm'
+      }`;
+
+      if (m.media_url) {
+        const { data } = await sb.storage.from('chat-media').createSignedUrl(m.media_url, 3600);
+        const url = data?.signedUrl || '';
+        if (m.media_type === 'image') {
+          bubble.innerHTML = `<img src="${url}" class="rounded-lg max-h-60 mb-1 cursor-pointer" onclick="window.open('${url}','_blank')" />`;
+        } else if (m.media_type === 'video') {
+          bubble.innerHTML = `<video src="${url}" controls class="rounded-lg max-h-60 w-full mb-1"></video>`;
+        } else if (m.media_type === 'audio') {
+          bubble.innerHTML = `<audio src="${url}" controls class="w-56 mb-1"></audio>`;
+        } else if (m.media_type === 'pdf') {
+          bubble.innerHTML = `<a href="${url}" target="_blank" class="underline flex items-center gap-2">📄 ${m.file_name || 'Document.pdf'}</a>`;
+        }
+      }
+
+      if (m.body) {
+        const textEl = document.createElement('div');
+        textEl.textContent = m.body;
+        bubble.appendChild(textEl);
+      }
+
+      const timeEl = document.createElement('div');
+      timeEl.className = 'text-[10px] opacity-60 mt-1 text-right';
+      timeEl.textContent = new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      bubble.appendChild(timeEl);
+
+      list.appendChild(bubble);
+    }
+
+    async function sendMessage() {
+      const input = document.getElementById('msg-input');
+      const body = input.value.trim();
+      if (!body || !currentConvId) return;
+
+      input.value = '';
+      await sb.from('messages').insert({
+        conversation_id: currentConvId,
+        sender_id: currentUser.id,
+        body,
+        media_type: 'text'
+      });
+    }
+
+    async function handleFileSelect(event) {
+      const file = event.target.files[0];
+      if (!file || !currentConvId) return;
+
+      if (file.size > 15 * 1024 * 1024) {
+        alert('Keep files under 15 MB to stay comfortably within Supabase Free Tier.');
+        event.target.value = '';
+        return;
+      }
+
+      const status = document.getElementById('upload-status');
+      status.classList.remove('hidden');
+      status.textContent = `Uploading ${file.name}...`;
+
+      let mediaType = 'pdf';
+      if (file.type.startsWith('image/')) mediaType = 'image';
+      else if (file.type.startsWith('video/')) mediaType = 'video';
+      else if (file.type.startsWith('audio/')) mediaType = 'audio';
+
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const path = `${currentConvId}/${Date.now()}_${safeName}`;
+      const { error: upErr } = await sb.storage.from('chat-media').upload(path, file);
+
+      if (upErr) {
+        status.textContent = 'Upload failed: ' + upErr.message;
+        return;
+      }
+
+      await sb.from('messages').insert({
+        conversation_id: currentConvId,
+        sender_id: currentUser.id,
+        media_url: path,
+        media_type: mediaType,
+        file_name: file.name
+      });
+
+      status.classList.add('hidden');
+      event.target.value = '';
+    }
+  </script>
+</body>
+</html>
